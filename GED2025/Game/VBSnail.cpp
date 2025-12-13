@@ -144,7 +144,20 @@ void VBSnail::Init(ID3D11Device* _GD, IEffectFactory* _EF, Game* _gam)
 	//use the 2 sided version
 	ID3DBlob* pPixelShaderBuffer = NULL;
 	hr = CompileShaderFromFile(Helper::charToWChar("../Shaders/shader.fx"), "PS2", "ps_4_0_level_9_1", &pPixelShaderBuffer);
-	_GD->CreatePixelShader(pPixelShaderBuffer->GetBufferPointer(), pPixelShaderBuffer->GetBufferSize(), NULL, &m_pPixelShader);
+	if (SUCCEEDED(hr))
+	{
+		hr = _GD->CreatePixelShader(pPixelShaderBuffer->GetBufferPointer(), pPixelShaderBuffer->GetBufferSize(), NULL, &m_pPixelShader);
+		pPixelShaderBuffer->Release();
+
+		if (FAILED(hr))
+		{
+			OutputDebugStringA("Error: Failed to create PS2 shader object in VBSnail.\n");
+		}
+	}
+	else
+	{
+		OutputDebugStringA("Error: Failed to compile PS2 shader in VBSnail. Check output for details.\n");
+	}
 }
 
 void VBSnail::Load(ifstream& _file)

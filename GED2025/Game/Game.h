@@ -65,6 +65,8 @@ public:
 	//get things in the scene by their names
 	GameObject* GetGOByName(string _name);
 	GameObject2D* GetGO2DByName(string _name);
+	// safe variant that returns nullptr when not found (no assert)
+	GameObject2D* GetGO2DByNameSafe(const string& _name);
 	Camera* GetCamByName(string _name);
 	Light* GetLightByName(string _name);
 	Sound* GetSoundByName(string _name);

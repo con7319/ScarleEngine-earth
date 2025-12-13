@@ -11,10 +11,6 @@
 
 #define DESTROY( x ) if( x ){ x->Release(); x = nullptr;}
 
-//the base Game Object drawn using a Vertex and Index Buffer
-//all of the main aspects of drawing it have a default which is pointed to by a static pointer
-//this is only used if the version for this object is not set to nullptr
-
 using namespace DirectX;
 
 //default vertex shader
@@ -32,15 +28,17 @@ ID3D11Buffer* VBGO::s_pConstantBuffer = nullptr;
 ConstantBuffer* VBGO::s_pCB = nullptr;
 //default sampler
 ID3D11SamplerState* VBGO::s_pSampler = nullptr;
-//default raster state
-ID3D11RasterizerState* VBGO::s_pRasterState = nullptr;
+// raster states
+ID3D11RasterizerState* VBGO::s_pRasterStateSolid = nullptr;
+ID3D11RasterizerState* VBGO::s_pRasterStateWireframe = nullptr;
+bool VBGO::s_useWireframe = false;
 
 VBGO::VBGO()
 {
 	//set up Buffers
 	m_VertexBuffer = NULL;
 	m_IndexBuffer = NULL;
-	m_numPrims = 0;
+	m_numPrims =0;
 
 	m_pVertexShader = nullptr;
 	m_pVertexLayout = nullptr;
@@ -82,8 +80,25 @@ void VBGO::Tick(GameState* _GS)
 void VBGO::Draw(DrawData* _DD)
 {
 	//set raster state
-	ID3D11RasterizerState* useRasterS = m_pRasterState ? m_pRasterState : s_pRasterState;
+	ID3D11RasterizerState* useRasterS = nullptr;
+	if (m_pRasterState)
+	{
+		useRasterS = m_pRasterState;
+	}
+	else
+	{
+		useRasterS = (s_useWireframe && s_pRasterStateWireframe) ? s_pRasterStateWireframe : s_pRasterStateSolid;
+		// if neither static created, leave nullptr (device will use default)
+	}
 	_DD->m_pd3dImmediateContext->RSSetState(useRasterS);
+
+	// Ensure constant buffers are initialized before writing to them
+	ID3D11Buffer* useCB = m_pConstantBuffer ? m_pConstantBuffer : s_pConstantBuffer;
+	if (!useCB || !s_pCB)
+	{
+		OutputDebugStringA("VBGO::Draw - Constant buffer not initialized. Skipping draw.\n");
+		return; // avoid access violation when static buffers haven't been created yet
+	}
 
 	//set standard Constant Buffer to match this object
 	s_pCB->world = m_worldMat.Transpose();
@@ -91,54 +106,63 @@ void VBGO::Draw(DrawData* _DD)
 
 	//Set vertex buffer
 	UINT stride = sizeof(myVertex);
-	UINT offset = 0;
-	_DD->m_pd3dImmediateContext->IASetVertexBuffers(0, 1, &m_VertexBuffer, &stride, &offset);
+	UINT offset =0;
+	_DD->m_pd3dImmediateContext->IASetVertexBuffers(0,1, &m_VertexBuffer, &stride, &offset);
 
 	// Set index buffer
-	_DD->m_pd3dImmediateContext->IASetIndexBuffer(m_IndexBuffer, m_IndexFormat, 0);
+	if (m_IndexBuffer)
+	{
+		_DD->m_pd3dImmediateContext->IASetIndexBuffer(m_IndexBuffer, m_IndexFormat,0);
+	}
 
 	//update the Constant Buffer in classes that inherit from this then push to the GPU here
-	ID3D11Buffer* useCB = m_pConstantBuffer ? m_pConstantBuffer : s_pConstantBuffer;
 	void* useCBData = m_pCB ? m_pCB : s_pCB;
 
-	_DD->m_pd3dImmediateContext->UpdateSubresource(useCB, 0, NULL, useCBData, 0, 0);
-	_DD->m_pd3dImmediateContext->VSSetConstantBuffers(0, 1, &useCB);
-	_DD->m_pd3dImmediateContext->PSSetConstantBuffers(0, 1, &useCB);
+	_DD->m_pd3dImmediateContext->UpdateSubresource(useCB,0, NULL, useCBData,0,0);
+	_DD->m_pd3dImmediateContext->VSSetConstantBuffers(0,1, &useCB);
+	_DD->m_pd3dImmediateContext->PSSetConstantBuffers(0,1, &useCB);
 
 	//unless it has it own set them to the static defaults
 
 	//set primitive type used
 	_DD->m_pd3dImmediateContext->IASetPrimitiveTopology(m_topology);
 
-	//set  vertex layout
+	//set vertex layout
 	//note that if you do use this you'll need to change the stride and offset above
 	ID3D11InputLayout* useLayout = m_pVertexLayout ? m_pVertexLayout : s_pVertexLayout;
 	_DD->m_pd3dImmediateContext->IASetInputLayout(useLayout);
 
 	//set Vertex Shader
 	ID3D11VertexShader* useVS = m_pVertexShader ? m_pVertexShader : s_pVertexShader;
-	_DD->m_pd3dImmediateContext->VSSetShader(useVS, NULL, 0);
+	_DD->m_pd3dImmediateContext->VSSetShader(useVS, NULL,0);
 
 	//set Pixel Shader
 	ID3D11PixelShader* usePS = m_pPixelShader ? m_pPixelShader : s_pPixelShader;
-	_DD->m_pd3dImmediateContext->PSSetShader(usePS, NULL, 0);
+	_DD->m_pd3dImmediateContext->PSSetShader(usePS, NULL,0);
 
 	//set Texture
 	ID3D11ShaderResourceView* useTex = m_pTextureRV ? m_pTextureRV : s_pTextureRV;
-	_DD->m_pd3dImmediateContext->PSSetShaderResources(0, 1, &useTex);
+	_DD->m_pd3dImmediateContext->PSSetShaderResources(0,1, &useTex);
 
 	//set sampler
 	ID3D11SamplerState* useSample = m_pSampler ? m_pSampler : s_pSampler;
-	_DD->m_pd3dImmediateContext->PSSetSamplers(0, 1, &useSample);
+	_DD->m_pd3dImmediateContext->PSSetSamplers(0,1, &useSample);
 
 	//and draw
-	_DD->m_pd3dImmediateContext->DrawIndexed(3 * m_numPrims, 0, 0);//number here will need to change depending on the primative topology!
+	if (m_IndexBuffer)
+	{
+		_DD->m_pd3dImmediateContext->DrawIndexed(3 * m_numPrims,0,0);//number here will need to change depending on the primative topology!
+	}
+	else
+	{
+		_DD->m_pd3dImmediateContext->Draw(3 * m_numPrims,0);
+	}
 }
 
 //--------------------------------------------------------------------------------------
-// Compile the  shader
+// Compile the shader
 //--------------------------------------------------------------------------------------
-HRESULT VBGO::CompileShaderFromFile(WCHAR* _szFileName, LPCSTR _szEntryPoint, LPCSTR _szShaderModel, ID3DBlob** _ppBlobOut)
+HRESULT VBGO::CompileShaderFromFile(LPCWSTR _szFileName, LPCSTR _szEntryPoint, LPCSTR _szShaderModel, ID3DBlob** _ppBlobOut)
 {
 	HRESULT hr = S_OK;
 
@@ -151,15 +175,17 @@ HRESULT VBGO::CompileShaderFromFile(WCHAR* _szFileName, LPCSTR _szEntryPoint, LP
 	dwShaderFlags |= D3DCOMPILE_DEBUG;
 #endif
 
-	ID3DBlob* pErrorBlob;
+	ID3DBlob* pErrorBlob = nullptr;
 	hr = D3DCompileFromFile(_szFileName, NULL, NULL, _szEntryPoint, _szShaderModel,
-		dwShaderFlags, 0, _ppBlobOut, &pErrorBlob);
+		dwShaderFlags,0, _ppBlobOut, &pErrorBlob);
 	if (FAILED(hr))
 	{
 		if (pErrorBlob != NULL)
 			OutputDebugStringA((char*)pErrorBlob->GetBufferPointer());
+		if (pErrorBlob) pErrorBlob->Release();
 		return hr;
 	}
+	if (pErrorBlob) pErrorBlob->Release();
 
 	return S_OK;
 }
@@ -175,20 +201,62 @@ void VBGO::VBGOInit(ID3D11Device* _GD)
 
 	//default vertex shader
 	ID3DBlob* pVertexShaderBuffer = NULL;
-	HRESULT hr = CompileShaderFromFile(Helper::charToWChar("../Shaders/shader.fx"), "VS", "vs_4_0_level_9_1", &pVertexShaderBuffer);
-	_GD->CreateVertexShader(pVertexShaderBuffer->GetBufferPointer(), pVertexShaderBuffer->GetBufferSize(), NULL, &s_pVertexShader);
+	// create a mutable wide string so it can bind to WCHAR* if needed
+	wchar_t shaderPath[] = L"../Shaders/shader.fx";
+	HRESULT hr = CompileShaderFromFile(shaderPath, "VS", "vs_4_0_level_9_1", &pVertexShaderBuffer);
+	if (FAILED(hr) || pVertexShaderBuffer == nullptr) {
+		OutputDebugStringA("VBGO::VBGOInit - Failed to compile vertex shader. Aborting VBGOInit.\n");
+		if (pVertexShaderBuffer) pVertexShaderBuffer->Release();
+		return;
+	}
+	hr = _GD->CreateVertexShader(pVertexShaderBuffer->GetBufferPointer(), pVertexShaderBuffer->GetBufferSize(), NULL, &s_pVertexShader);
+	if (FAILED(hr)) {
+		OutputDebugStringA("VBGO::VBGOInit - CreateVertexShader failed.\n");
+	}
 
 	//default pixel shader
 	ID3DBlob* pPixelShaderBuffer = NULL;
-	hr = CompileShaderFromFile(Helper::charToWChar("../Shaders/shader.fx"), "PS", "ps_4_0_level_9_1", &pPixelShaderBuffer);
-	_GD->CreatePixelShader(pPixelShaderBuffer->GetBufferPointer(), pPixelShaderBuffer->GetBufferSize(), NULL, &s_pPixelShader);
+	hr = CompileShaderFromFile(shaderPath, "PS", "ps_4_0_level_9_1", &pPixelShaderBuffer);
+	if (FAILED(hr) || pPixelShaderBuffer == nullptr) {
+		OutputDebugStringA("VBGO::VBGOInit - Failed to compile pixel shader for ps_4_0_level_9_1. Continuing without default pixel shader.\n");
+		// try a higher shader model as a fallback
+		hresult:
+		;
+		hr = CompileShaderFromFile(shaderPath, "PS", "ps_4_0", &pPixelShaderBuffer);
+		if (SUCCEEDED(hr) && pPixelShaderBuffer != nullptr)
+		{
+			hr = _GD->CreatePixelShader(pPixelShaderBuffer->GetBufferPointer(), pPixelShaderBuffer->GetBufferSize(), nullptr, &s_pPixelShader);
+			if (FAILED(hr)) {
+				OutputDebugStringA("VBGO::VBGOInit - CreatePixelShader (ps_4_0) failed.\n");
+			}
+		}
+		else
+		{
+			OutputDebugStringA("VBGO::VBGOInit - Fallback pixel shader compilation failed. No pixel shader will be used.\n");
+		}
+	}
+	else
+	{
+		hr = _GD->CreatePixelShader(pPixelShaderBuffer->GetBufferPointer(), pPixelShaderBuffer->GetBufferSize(), nullptr, &s_pPixelShader);
+		if (FAILED(hr)) {
+			OutputDebugStringA("VBGO::VBGOInit - CreatePixelShader failed.\n");
+		}
+	}
 
 	//default vertex layout
-	_GD->CreateInputLayout(myVertexLayout, ARRAYSIZE(myVertexLayout), pVertexShaderBuffer->GetBufferPointer(),
+	hr = _GD->CreateInputLayout(myVertexLayout, ARRAYSIZE(myVertexLayout), pVertexShaderBuffer->GetBufferPointer(),
 		pVertexShaderBuffer->GetBufferSize(), &s_pVertexLayout);
+	if (FAILED(hr)) {
+		OutputDebugStringA("VBGO::VBGOInit - CreateInputLayout failed.\n");
+		s_pVertexLayout = nullptr;
+	}
 
 	//default texture (white square)
 	hr = CreateDDSTextureFromFile(_GD, L"../Assets/white.dds", nullptr, &s_pTextureRV);
+	if (FAILED(hr)) {
+		OutputDebugStringA("VBGO::VBGOInit - CreateDDSTextureFromFile failed for ../Assets/white.dds.\n");
+		s_pTextureRV = nullptr;
+	}
 
 	//default const buffer
 	//GPU side
@@ -197,11 +265,18 @@ void VBGO::VBGOInit(ID3D11Device* _GD)
 	bd.Usage = D3D11_USAGE_DEFAULT;
 	bd.ByteWidth = sizeof(ConstantBuffer);
 	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-	bd.CPUAccessFlags = 0;
+	bd.CPUAccessFlags =0;
 	hr = _GD->CreateBuffer(&bd, NULL, &s_pConstantBuffer);
+	if (FAILED(hr)) {
+		OutputDebugStringA("VBGO::VBGOInit - CreateBuffer for constant buffer failed.\n");
+		s_pConstantBuffer = nullptr;
+	}
 	//CPU side
-	s_pCB = new ConstantBuffer();
-	ZeroMemory(s_pCB, sizeof(ConstantBuffer));
+	if (!s_pCB)
+	{
+		s_pCB = new ConstantBuffer();
+		ZeroMemory(s_pCB, sizeof(ConstantBuffer));
+	}
 
 	//default sampler
 	D3D11_SAMPLER_DESC SamDesc;
@@ -210,37 +285,69 @@ void VBGO::VBGOInit(ID3D11Device* _GD)
 	SamDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
 	SamDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
 	SamDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
-	SamDesc.MipLODBias = 0.0f;
-	SamDesc.MaxAnisotropy = 1;
+	SamDesc.MipLODBias =0.0f;
+	SamDesc.MaxAnisotropy =1;
 	SamDesc.ComparisonFunc = D3D11_COMPARISON_ALWAYS;
-	SamDesc.BorderColor[0] = SamDesc.BorderColor[1] = SamDesc.BorderColor[2] = SamDesc.BorderColor[3] = 0;
-	SamDesc.MinLOD = 0;
+	SamDesc.BorderColor[0] = SamDesc.BorderColor[1] = SamDesc.BorderColor[2] = SamDesc.BorderColor[3] =0;
+	SamDesc.MinLOD =0;
 	SamDesc.MaxLOD = D3D11_FLOAT32_MAX;
 	hr = _GD->CreateSamplerState(&SamDesc, &s_pSampler);
+	if (FAILED(hr)) {
+		OutputDebugStringA("VBGO::VBGOInit - CreateSamplerState failed.\n");
+		s_pSampler = nullptr;
+	}
 
-	//Setup Raster State
+	//Setup Raster State - solid (default)
 	D3D11_RASTERIZER_DESC rasterDesc;
+	ZeroMemory(&rasterDesc, sizeof(rasterDesc));
 	rasterDesc.AntialiasedLineEnable = false;
 	rasterDesc.CullMode = D3D11_CULL_BACK;
-	rasterDesc.DepthBias = 0;
-	rasterDesc.DepthBiasClamp = 0.0f;
+	rasterDesc.DepthBias =0;
+	rasterDesc.DepthBiasClamp =0.0f;
 	rasterDesc.DepthClipEnable = true;
 	rasterDesc.FillMode = D3D11_FILL_SOLID;
 	rasterDesc.FrontCounterClockwise = true;
 	rasterDesc.MultisampleEnable = false;
 	rasterDesc.ScissorEnable = false;
-	rasterDesc.SlopeScaledDepthBias = 0.0f;
+	rasterDesc.SlopeScaledDepthBias =0.0f;
 
 	// Create the rasterizer state from the description we just filled out.
-	hr = _GD->CreateRasterizerState(&rasterDesc, &s_pRasterState);
+	hr = _GD->CreateRasterizerState(&rasterDesc, &s_pRasterStateSolid);
+	if (FAILED(hr)) {
+		OutputDebugStringA("VBGO::VBGOInit - CreateRasterizerState (solid) failed.\n");
+		s_pRasterStateSolid = nullptr;
+	}
+
+	// Setup Wireframe Raster State
+	rasterDesc.FillMode = D3D11_FILL_WIREFRAME;
+	hr = _GD->CreateRasterizerState(&rasterDesc, &s_pRasterStateWireframe);
+	if (FAILED(hr)) {
+		OutputDebugStringA("VBGO::VBGOInit - CreateRasterizerState (wireframe) failed.\n");
+		s_pRasterStateWireframe = nullptr;
+	}
+
+	// Keep previous behaviour: default to solid
+	// no global s_pRasterState variable in header; Draw uses per-object m_pRasterState or static defaults
+
+	// Release shader blobs we no longer need
+	if (pVertexShaderBuffer) { pVertexShaderBuffer->Release(); pVertexShaderBuffer = nullptr; }
+	if (pPixelShaderBuffer) { pPixelShaderBuffer->Release(); pPixelShaderBuffer = nullptr; }
+}
+
+void VBGO::SetWireframe(bool enable)
+{
+	s_useWireframe = enable;
 }
 
 void VBGO::UpdateConstantBuffer(DrawData* _DD)
 {
-	//you'll need your own version of this if you use a different Constant Buffer
-	s_pCB->view = _DD->m_cam->GetView().Transpose();
-	s_pCB->projection = _DD->m_cam->GetProj().Transpose();
-	if (_DD->m_light)
+ if (!s_pCB || !_DD || !_DD->m_cam) {
+ OutputDebugStringA("VBGO::UpdateConstantBuffer - missing s_pCB or camera\n");
+ return;
+ }
+ s_pCB->view = _DD->m_cam->GetView().Transpose();
+ s_pCB->projection = _DD->m_cam->GetProj().Transpose();
+ if (_DD->m_light)
 	{
 		s_pCB->lightCol = _DD->m_light->GetColour();
 		s_pCB->lightPos = _DD->m_light->GetPos();
@@ -262,11 +369,20 @@ void VBGO::CleanUp()
 		s_pCB = nullptr;
 	}
 	DESTROY(s_pSampler);
-	DESTROY(s_pRasterState);
+	DESTROY(s_pRasterStateSolid);
+	DESTROY(s_pRasterStateWireframe);
 }
 
-void VBGO::BuildIB(ID3D11Device* _GD, void* _indices)
+void VBGO::BuildIB(ID3D11Device* _GD, void* _indices, bool use32)
 {
+	// Validate inputs
+	if (m_numPrims ==0 || _indices == nullptr)
+	{
+		// Nothing to create
+		m_IndexBuffer = nullptr;
+		return;
+	}
+
 	//structures from creating buffers
 	D3D11_BUFFER_DESC bd;
 	D3D11_SUBRESOURCE_DATA InitData;
@@ -275,15 +391,37 @@ void VBGO::BuildIB(ID3D11Device* _GD, void* _indices)
 	//build index buffer
 	ZeroMemory(&bd, sizeof(bd));
 	bd.Usage = D3D11_USAGE_DEFAULT;
-	bd.ByteWidth = sizeof(WORD) * 3 * m_numPrims;
+	// choose index size
+	if (use32)
+	{
+		m_IndexFormat = DXGI_FORMAT_R32_UINT;
+		bd.ByteWidth = sizeof(UINT) *3 * m_numPrims;
+	}
+	else
+	{
+		m_IndexFormat = DXGI_FORMAT_R16_UINT;
+		bd.ByteWidth = sizeof(WORD) *3 * m_numPrims;
+	}
 	bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
-	bd.CPUAccessFlags = 0;
+	bd.CPUAccessFlags =0;
+	ZeroMemory(&InitData, sizeof(InitData));
 	InitData.pSysMem = _indices;
+
 	hr = _GD->CreateBuffer(&bd, &InitData, &m_IndexBuffer);
+	if (FAILED(hr))
+	{
+		OutputDebugStringA("Failed to create index buffer\n");
+	}
 }
 
 void VBGO::BuildVB(ID3D11Device* _GD, int _numVerts, void* _vertices)
 {
+	if (_numVerts <=0 || _vertices == nullptr)
+	{
+		m_VertexBuffer = nullptr;
+		return;
+	}
+
 	//structures from creating buffers
 	D3D11_BUFFER_DESC bd;
 	D3D11_SUBRESOURCE_DATA InitData;
@@ -294,12 +432,15 @@ void VBGO::BuildVB(ID3D11Device* _GD, int _numVerts, void* _vertices)
 	bd.Usage = D3D11_USAGE_DEFAULT;
 	bd.ByteWidth = sizeof(myVertex) * _numVerts;
 	bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-	bd.CPUAccessFlags = 0;
+	bd.CPUAccessFlags =0;
 	ZeroMemory(&InitData, sizeof(InitData));
 	InitData.pSysMem = _vertices;
 	hr = _GD->CreateBuffer(&bd, &InitData, &m_VertexBuffer);
+	if (FAILED(hr))
+	{
+		OutputDebugStringA("Failed to create vertex buffer\n");
+	}
 }
-
 
 
 

@@ -774,9 +774,18 @@ GameObject2D* Game::GetGO2DByName(string _name)
 			return found;
 		}
 	}
+	// Previously asserted here which could crash if UI element missing.
 	printf("UNKNOWN GAMEOBJECT NAME : %s\n", _name.c_str());
-	assert(found);
-	return found;
+	return nullptr;
+}
+
+GameObject2D* Game::GetGO2DByNameSafe(const string& _name)
+{
+	for (GameObject2D* go : m_GameObject2Ds)
+	{
+		if (go && go->GetName() == _name) return go;
+	}
+	return nullptr;
 }
 
 Camera* Game::GetCamByName(string _name)
@@ -848,6 +857,57 @@ void Game::ReadInput()
 	{
 		m_GS->m_GPS[i] = m_gamepad->GetState(i);
 	}
+
+	// Route arrow key presses to TerrainManager (if present) so it can handle parameter changes
+	if (m_GS->m_KBS_tracker.pressed.Left || m_GS->m_KBS_tracker.pressed.Right ||
+		m_GS->m_KBS_tracker.pressed.Up || m_GS->m_KBS_tracker.pressed.Down)
+	{
+		try {
+			GameObject* go = GetGOByName("TERRAINMAN");
+			TerrainManager* tm = dynamic_cast<TerrainManager*>(go);
+			if (tm)
+			{
+				// Left and Right are discrete selection operations
+				if (m_GS->m_KBS_tracker.pressed.Left) tm->SelectPrevParameter();
+				if (m_GS->m_KBS_tracker.pressed.Right) tm->SelectNextParameter();
+
+				// Up/Down: if held, use continuous change; if just pressed, apply a single step
+				if (m_GS->m_KBS.IsKeyDown(Keyboard::Keys::Up))
+				{
+					// held: use continuous change
+					tm->IncreaseSelectedParameterBy(1.0f);
+				}
+				else if (m_GS->m_KBS_tracker.pressed.Up)
+				{
+					// single tap
+					tm->IncreaseSelectedParameter();
+				}
+
+				if (m_GS->m_KBS.IsKeyDown(Keyboard::Keys::Down))
+				{
+					tm->DecreaseSelectedParameterBy(1.0f);
+				}
+				else if (m_GS->m_KBS_tracker.pressed.Down)
+				{
+					tm->DecreaseSelectedParameter();
+				}
+			}
+		} catch(...) {}
+	}
+
+	// If Up/Down are not pressed, clear accumulators so changes stop
+	try {
+		GameObject* go = GetGOByName("TERRAINMAN");
+		TerrainManager* tm = dynamic_cast<TerrainManager*>(go);
+		if (tm)
+		{
+			if (!m_GS->m_KBS.IsKeyDown(Keyboard::Keys::Up) && !m_GS->m_KBS.IsKeyDown(Keyboard::Keys::Down))
+			{
+				// stop continuous changes
+				tm->IncreaseSelectedParameterBy(0.0f);
+			}
+		}
+	} catch(...) {}
 }
 
 void Game::NextMainCamera()

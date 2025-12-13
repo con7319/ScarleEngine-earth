@@ -23,4 +23,7 @@ struct ConstantBuffer
 	Color	ambientCol;
 	Vector3 lightPos;
 	char dummy[4];
+	// application-defined
+	Vector2 heightRange; // x = minHeight, y = maxHeight
+	Vector2 edgeParams; // x = edge sensitivity threshold, y = unused (padding)
 };

@@ -1,7 +1,8 @@
 #pragma once
 #include "GameObject2D.h"
+#include <mutex>
 
-//a line of text as a 2D Game Object
+//a line of text as a2D Game Object
 
 class TextGO2D :public GameObject2D
 {
@@ -14,6 +15,11 @@ public:
 	virtual void Load(ifstream& _file) override;
 	virtual void Init(ID3D11Device* _GD, Game* _game) override;
 
+	// Update the displayed text at runtime
+	void SetText(const std::string& text);
+	std::string GetText();
+
 protected:
-	string m_text;
+	std::string m_text;
+	std::mutex m_textMutex;
 };

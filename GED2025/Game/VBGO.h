@@ -28,6 +28,9 @@ public:
 	//set up and then destroy all static default render stuff for VBGOs
 	static void VBGOInit(ID3D11Device* _GD);
 
+	// Toggle wireframe rendering globally
+	static void SetWireframe(bool enable);
+
 protected:
 
 	//Direct X information for the model for this GameObject
@@ -48,12 +51,14 @@ protected:
 	//default texture (white square)
 	static ID3D11ShaderResourceView* s_pTextureRV;
 	//default const buffer
-	static ID3D11Buffer* s_pConstantBuffer;	//GPU side
-	static ConstantBuffer* s_pCB;				//CPU side
+	static ID3D11Buffer* s_pConstantBuffer; 	//GPU side
+	static ConstantBuffer* s_pCB; 		//CPU side
 	//default sampler
 	static ID3D11SamplerState* s_pSampler;
-	//default raster state
-	static ID3D11RasterizerState* s_pRasterState;
+	//default raster states (solid and wireframe)
+	static ID3D11RasterizerState* s_pRasterStateSolid;
+	static ID3D11RasterizerState* s_pRasterStateWireframe;
+	static bool s_useWireframe;
 
 	//my vertex shader
 	ID3D11VertexShader* m_pVertexShader;
@@ -71,13 +76,14 @@ protected:
 	//my raster state
 	ID3D11RasterizerState* m_pRasterState;
 
-	//once populated build an Index Buffer
-	void BuildIB(ID3D11Device* _GD, void* _indices);
+	//once populated build an Index Buffer (use32=true selects32-bit indices)
+	void BuildIB(ID3D11Device* _GD, void* _indices, bool use32 = false);
 
 	//once populated build a Vertex Buffer
 	void BuildVB(ID3D11Device* _GD, int _numVerts, void* _vertices);
 
-	static HRESULT CompileShaderFromFile(WCHAR* _szFileName, LPCSTR _szEntryPoint, LPCSTR _szShaderModel, ID3DBlob** _ppBlobOut);
+	// Overloads to accept either const or non-const wide strings
+	static HRESULT CompileShaderFromFile(LPCWSTR _szFileName, LPCSTR _szEntryPoint, LPCSTR _szShaderModel, ID3DBlob** _ppBlobOut);
 
 
 };
