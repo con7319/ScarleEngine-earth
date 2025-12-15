@@ -157,8 +157,9 @@ void TerrainManager::BuildChunks()
 						float smoothedVal = smoothMap[x][z];
 						float biasVal = biasMap[x][z];
 						// weight how much the low-frequency bias influences the final height (0..1)
-						float hillWeight = clampT<float>(m_hillWeight, m_hillWeightMin, m_hillWeightMax);
-						float combined = smoothedVal * (1.0f - hillWeight) + biasVal * hillWeight;
+				// allow hill weight to vary freely at runtime (no clamping)
+				float hillWeight = m_hillWeight;
+				float combined = smoothedVal * (1.0f - hillWeight) + biasVal * hillWeight;
 						// optional: apply gentle curve to emphasize mid/low ranges and suppress extremes
 						combined = std::pow(combined,0.95f);
 						// Controlled depth blending: allow noise to use a fraction of the remaining chunk depth
@@ -214,52 +215,94 @@ void TerrainManager::Tick(GameState* _GS)
 		c->Tick(_GS);
 	}
 
-	// Apply continuous accumulators
+	// Apply held-press accumulators as discrete taps at a fixed repeat rate
 	float dt = _GS ? _GS->m_dt :0.0f;
 	bool anyChanged = false;
 
+	const float HOLD_INTERVAL =0.5f; // seconds between repeated taps when holding (2 Hz)
+
 	if (dt >0.0f)
 	{
-		// Ensure chunk-count accumulators/residuals are cleared because we use tap-only for chunk counts
-		m_accumulators[0] =0.0f;
-		m_accumulators[1] =0.0f;
-		m_residuals[0] =0.0f;
-		m_residuals[1] =0.0f;
-
-		// Only process continuous parameters (noise scale and height multiplier)
-		for (int i =2; i < PARAM_COUNT; ++i)
+		// Process all parameter accumulators (we treat each held input as a repeated discrete tap)
+		for (int i =0; i < PARAM_COUNT; ++i)
 		{
+			if (i ==4) // seed: handled separately in input methods; do not autoupdate here
+				continue;
 			if (m_accumulators[i] ==0.0f)
 				continue;
-			float delta = m_accumulators[i] * dt;
 
-			if (i ==2)
+			// accumulate elapsed time for this held parameter
+			m_residuals[i] += dt;
+			int steps = static_cast<int>(std::floor(m_residuals[i] / HOLD_INTERVAL));
+			if (steps <=0)
+				continue;
+			// consume the time used by the applied steps
+			m_residuals[i] -= steps * HOLD_INTERVAL;
+
+			float dir = (m_accumulators[i] >0.0f) ?1.0f : -1.0f;
+
+			// apply 'steps' discrete increments for this parameter
+			if (i ==0 || i ==1)
 			{
-				float old = m_noiseScale;
-				m_noiseScale = clampT<float>(m_noiseScale + delta, m_noiseScaleMin, m_noiseScaleMax);
-				if (fabsf(m_noiseScale - old) >1e-6f)
-					anyChanged = true;
+				// chunk count axes: apply discrete deltas and rebuild once if changed
+				bool anyChunkChanged = false;
+				for (int s =0; s < steps; ++s)
+				{
+					if (ApplyChunkDelta(i, static_cast<int>(dir)))
+						anyChunkChanged = true;
+				}
+				if (anyChunkChanged)
+				{
+					BuildChunks();
+					try
+					{
+						GameObject2D* go2d = m_game->GetGO2DByNameSafe("TEST");
+						TextGO2D* txt = dynamic_cast<TextGO2D*>(go2d);
+						std::string s = GetStatusString();
+						if (txt) txt->SetText(s);
+					}
+					catch (...) {}
+				}
+			}
+			else if (i ==2)
+			{
+				// noise scale: step =0.01
+				for (int s =0; s < steps; ++s)
+				{
+					float old = m_noiseScale;
+					m_noiseScale = clampT<float>(m_noiseScale + dir *0.01f, m_noiseScaleMin, m_noiseScaleMax);
+					if (fabsf(m_noiseScale - old) >1e-6f) anyChanged = true;
+				}
 			}
 			else if (i ==3)
 			{
-				float old = m_heightMultiplier;
-				m_heightMultiplier = clampT<float>(m_heightMultiplier + delta, m_heightMultiplierMin, m_heightMultiplierMax);
-				if (fabsf(m_heightMultiplier - old) >1e-6f)
-					anyChanged = true;
+				// height multiplier: step =1 voxel
+				for (int s =0; s < steps; ++s)
+				{
+					float old = m_heightMultiplier;
+					m_heightMultiplier = clampT<float>(m_heightMultiplier + dir *1.0f, m_heightMultiplierMin, m_heightMultiplierMax);
+					if (fabsf(m_heightMultiplier - old) >1e-6f) anyChanged = true;
+				}
 			}
 			else if (i ==5)
 			{
-				float old = m_hillWeight;
-				m_hillWeight = clampT<float>(m_hillWeight + delta, m_hillWeightMin, m_hillWeightMax);
-				if (fabsf(m_hillWeight - old) >1e-6f)
-					anyChanged = true;
+				// hill weight: discrete0.05 steps, no clamping
+				for (int s =0; s < steps; ++s)
+				{
+					float old = m_hillWeight;
+					m_hillWeight = m_hillWeight + dir *0.05f;
+					if (fabsf(m_hillWeight - old) >1e-6f) anyChanged = true;
+				}
 			}
 			else if (i ==6)
 			{
-				float old = m_depthBlend;
-				m_depthBlend = clampT<float>(m_depthBlend + delta, m_depthBlendMin, m_depthBlendMax);
-				if (fabsf(m_depthBlend - old) >1e-6f)
-					anyChanged = true;
+				// depth blend: discrete0.05 steps, no clamping
+				for (int s =0; s < steps; ++s)
+				{
+					float old = m_depthBlend;
+					m_depthBlend = m_depthBlend + dir *0.05f;
+					if (fabsf(m_depthBlend - old) >1e-6f) anyChanged = true;
+				}
 			}
 		}
 	}
@@ -330,72 +373,122 @@ void TerrainManager::SelectPrevParameter()
 
 void TerrainManager::IncreaseSelectedParameter()
 {
+	bool needRebuild = false;
 	switch (m_selectedIndex)
 	{
-	case 0: ApplyChunkDelta(0, +1); break;
-	case 1: ApplyChunkDelta(1, +1); break;
-	case 2: m_noiseScale = clampT<float>(m_noiseScale +0.01f, m_noiseScaleMin, m_noiseScaleMax); break;
+	case 0:
+		if (ApplyChunkDelta(0, +1)) needRebuild = true;
+		break;
+	case 1:
+		if (ApplyChunkDelta(1, +1)) needRebuild = true;
+		break;
+	case 2:
+		m_noiseScale = clampT<float>(m_noiseScale +0.01f, m_noiseScaleMin, m_noiseScaleMax);
+		needRebuild = true;
+		break;
 	case 3: // increment height by one voxel (treated as one unit)
 		m_heightMultiplier = clampT<float>(m_heightMultiplier +1.0f, m_heightMultiplierMin, m_heightMultiplierMax);
+		needRebuild = true;
 		break;
 	case 4: // randomise seed
 	{
 		m_seed = rand();
 		PerlinNoise::SetSeed(m_seed);
-		BuildChunks();
+		needRebuild = true;
 		break;
 	}
 	case 5:
-		m_hillWeight = clampT<float>(m_hillWeight +0.05f, m_hillWeightMin, m_hillWeightMax);
+		// allow hill weight to increase without clamp
+		m_hillWeight = m_hillWeight +0.05f;
+		needRebuild = true;
 		break;
 	case 6:
-		m_depthBlend = clampT<float>(m_depthBlend +0.05f, m_depthBlendMin, m_depthBlendMax);
+		// allow depth blend to increase without clamp
+		m_depthBlend = m_depthBlend +0.05f;
+		needRebuild = true;
 		break;
 	default: break;
 	}
 
-	try {
-		GameObject2D* go2d = m_game->GetGO2DByNameSafe("TEST");
-		TextGO2D* txt = dynamic_cast<TextGO2D*>(go2d);
-		std::string s = GetStatusString();
-		//cout << "TerrainManager: SetText with '" << s << "'\n";
-		if (txt) txt->SetText(s);
-	} catch (...) {}
+	if (needRebuild)
+	{
+		BuildChunks();
+		try {
+			GameObject2D* go2d = m_game->GetGO2DByNameSafe("TEST");
+			TextGO2D* txt = dynamic_cast<TextGO2D*>(go2d);
+			std::string s = GetStatusString();
+			if (txt) txt->SetText(s);
+		} catch (...) {}
+	}
+	else
+	{
+		try {
+			GameObject2D* go2d = m_game->GetGO2DByNameSafe("TEST");
+			TextGO2D* txt = dynamic_cast<TextGO2D*>(go2d);
+			std::string s = GetStatusString();
+			if (txt) txt->SetText(s);
+		} catch (...) {}
+	}
 }
 
 void TerrainManager::DecreaseSelectedParameter()
 {
+	bool needRebuild = false;
 	switch (m_selectedIndex)
 	{
-	case 0: ApplyChunkDelta(0, -1); break;
-	case 1: ApplyChunkDelta(1, -1); break;
-	case 2: m_noiseScale = clampT<float>(m_noiseScale -0.01f, m_noiseScaleMin, m_noiseScaleMax); break;
+	case 0:
+		if (ApplyChunkDelta(0, -1)) needRebuild = true;
+		break;
+	case 1:
+		if (ApplyChunkDelta(1, -1)) needRebuild = true;
+		break;
+	case 2:
+		m_noiseScale = clampT<float>(m_noiseScale -0.01f, m_noiseScaleMin, m_noiseScaleMax);
+		needRebuild = true;
+		break;
 	case 3: // decrement height by one voxel (treated as one unit)
 		m_heightMultiplier = clampT<float>(m_heightMultiplier -1.0f, m_heightMultiplierMin, m_heightMultiplierMax);
+		needRebuild = true;
 		break;
 	case 4: // randomise seed
 	{
 		m_seed = rand();
 		PerlinNoise::SetSeed(m_seed);
-		BuildChunks();
+		needRebuild = true;
 		break;
 	}
 	case 5:
-		m_hillWeight = clampT<float>(m_hillWeight -0.05f, m_hillWeightMin, m_hillWeightMax);
+		// allow hill weight to decrease without clamp
+		m_hillWeight = m_hillWeight -0.05f;
+		needRebuild = true;
 		break;
 	case 6:
-		m_depthBlend = clampT<float>(m_depthBlend -0.05f, m_depthBlendMin, m_depthBlendMax);
+		// allow depth blend to decrease without clamp
+		m_depthBlend = m_depthBlend -0.05f;
+		needRebuild = true;
 		break;
 	default: break;
 	}
 
-	try {
-		GameObject2D* go2d = m_game->GetGO2DByNameSafe("TEST");
-		TextGO2D* txt = dynamic_cast<TextGO2D*>(go2d);
-		std::string s = GetStatusString();
-		//cout << "TerrainManager: SetText with '" << s << "'\n";
-		if (txt) txt->SetText(s);
-	} catch (...) {}
+	if (needRebuild)
+	{
+		BuildChunks();
+		try {
+			GameObject2D* go2d = m_game->GetGO2DByNameSafe("TEST");
+			TextGO2D* txt = dynamic_cast<TextGO2D*>(go2d);
+			std::string s = GetStatusString();
+			if (txt) txt->SetText(s);
+		} catch (...) {}
+	}
+	else
+	{
+		try {
+			GameObject2D* go2d = m_game->GetGO2DByNameSafe("TEST");
+			TextGO2D* txt = dynamic_cast<TextGO2D*>(go2d);
+			std::string s = GetStatusString();
+			if (txt) txt->SetText(s);
+		} catch (...) {}
+	}
 }
 
 void TerrainManager::IncreaseSelectedParameterBy(float amount)
@@ -419,41 +512,27 @@ void TerrainManager::IncreaseSelectedParameterBy(float amount)
 		return;
 	}
 
-	if (m_selectedIndex ==0)
+	if (m_selectedIndex ==0 || m_selectedIndex ==1)
 	{
-		if (ApplyChunkDelta(0, +1)) {
+		// treat as immediate tap and then start hold repeat
+		if (ApplyChunkDelta(m_selectedIndex, +1))
+		{
 			BuildChunks();
 			try {
 				GameObject2D* go2d = m_game->GetGO2DByNameSafe("TEST");
 				TextGO2D* txt = dynamic_cast<TextGO2D*>(go2d);
 				std::string s = GetStatusString();
-				// cout << "TerrainManager: SetText with '" << s << "'\n";
-				if (txt) {
-					txt->SetText(s);
-				}
-			} catch (...) {}
-		}
-		return;
-	}
-
-	if (m_selectedIndex ==1)
-	{
-		if (ApplyChunkDelta(1, +1)) {
-			BuildChunks();
-			try {
-				GameObject2D* go2d = m_game->GetGO2DByNameSafe("TEST");
-				TextGO2D* txt = dynamic_cast<TextGO2D*>(go2d);
-				std::string s = GetStatusString();
-				// cout << "TerrainManager: SetText with '" << s << "'\n";
 				if (txt) txt->SetText(s);
 			} catch (...) {}
 		}
+		// set accumulator for hold repeating (preserve sign)
+		m_accumulators[m_selectedIndex] = (amount >0.0f) ?1.0f : -1.0f;
 		return;
 	}
 
 	if (m_selectedIndex ==4)
 	{
-		// For held up behaviour also randomise repeatedly
+		// For held up behaviour randomise once on entry and then keep randomising at hold rate
 		m_seed = rand();
 		PerlinNoise::SetSeed(m_seed);
 		BuildChunks();
@@ -461,18 +540,29 @@ void TerrainManager::IncreaseSelectedParameterBy(float amount)
 			GameObject2D* go2d = m_game->GetGO2DByNameSafe("TEST");
 			TextGO2D* txt = dynamic_cast<TextGO2D*>(go2d);
 			std::string s = GetStatusString();
-			// cout << "TerrainManager: SetText with '" << s << "'\n";
 			if (txt) txt->SetText(s);
 		} catch (...) {}
+		// set accumulator so Tick will continue to randomise during hold
+		m_accumulators[m_selectedIndex] = (amount >0.0f) ?1.0f : -1.0f;
 		return;
 	}
 
-	m_accumulators[m_selectedIndex] = amount * m_rates[m_selectedIndex];
+	// for other parameters, perform immediate change and set accumulator for repeated taps
+	// do an immediate change equivalent to one tap
+	switch (m_selectedIndex)
+	{
+	case 2: m_noiseScale = clampT<float>(m_noiseScale + ((amount>0.0f)?0.01f:-0.01f), m_noiseScaleMin, m_noiseScaleMax); break;
+	case 3: m_heightMultiplier = clampT<float>(m_heightMultiplier + ((amount>0.0f)?1.0f:-1.0f), m_heightMultiplierMin, m_heightMultiplierMax); break;
+	case 5: m_hillWeight = m_hillWeight + ((amount>0.0f)?0.05f:-0.05f); break;
+	case 6: m_depthBlend = m_depthBlend + ((amount>0.0f)?0.05f:-0.05f); break;
+	default: break;
+	}
+	m_accumulators[m_selectedIndex] = (amount >0.0f) ?1.0f : -1.0f;
 }
 
 void TerrainManager::DecreaseSelectedParameterBy(float amount)
 {
-	// If amount is zero, caller intends to stop continuous change 
+	// If amount is zero, caller intends to stop continuous change — do not trigger discrete chunk taps
 	if (amount ==0.0f)
 	{
 		if (m_selectedIndex ==0)
@@ -491,39 +581,26 @@ void TerrainManager::DecreaseSelectedParameterBy(float amount)
 		return;
 	}
 
-	if (m_selectedIndex ==0)
+	if (m_selectedIndex ==0 || m_selectedIndex ==1)
 	{
-		if (ApplyChunkDelta(0, -1)) {
+		// immediate tap then start hold repeat in negative direction
+		if (ApplyChunkDelta(m_selectedIndex, -1))
+		{
 			BuildChunks();
 			try {
 				GameObject2D* go2d = m_game->GetGO2DByNameSafe("TEST");
 				TextGO2D* txt = dynamic_cast<TextGO2D*>(go2d);
 				std::string s = GetStatusString();
-				// cout << "TerrainManager: SetText with '" << s << "'\n";
 				if (txt) txt->SetText(s);
 			} catch (...) {}
 		}
-		return;
-	}
-
-	if (m_selectedIndex ==1)
-	{
-		if (ApplyChunkDelta(1, -1)) {
-			BuildChunks();
-			try {
-				GameObject2D* go2d = m_game->GetGO2DByNameSafe("TEST");
-				TextGO2D* txt = dynamic_cast<TextGO2D*>(go2d);
-				std::string s = GetStatusString();
-				// cout << "TerrainManager: SetText with '" << s << "'\n";
-				if (txt) txt->SetText(s);
-			} catch (...) {}
-		}
+		m_accumulators[m_selectedIndex] = -1.0f;
 		return;
 	}
 
 	if (m_selectedIndex ==4)
 	{
-		// For held down behaviour also randomise repeatedly
+		// immediate randomise and then hold repeat
 		m_seed = rand();
 		PerlinNoise::SetSeed(m_seed);
 		BuildChunks();
@@ -531,13 +608,22 @@ void TerrainManager::DecreaseSelectedParameterBy(float amount)
 			GameObject2D* go2d = m_game->GetGO2DByNameSafe("TEST");
 			TextGO2D* txt = dynamic_cast<TextGO2D*>(go2d);
 			std::string s = GetStatusString();
-			// cout << "TerrainManager: SetText with '" << s << "'\n";
 			if (txt) txt->SetText(s);
 		} catch (...) {}
+		m_accumulators[m_selectedIndex] = -1.0f;
 		return;
 	}
 
-	m_accumulators[m_selectedIndex] = -amount * m_rates[m_selectedIndex];
+	// for other parameters, perform immediate change and set accumulator for repeated taps
+	switch (m_selectedIndex)
+	{
+	case 2: m_noiseScale = clampT<float>(m_noiseScale -0.01f, m_noiseScaleMin, m_noiseScaleMax); break;
+	case 3: m_heightMultiplier = clampT<float>(m_heightMultiplier -1.0f, m_heightMultiplierMin, m_heightMultiplierMax); break;
+	case 5: m_hillWeight = m_hillWeight -0.05f; break;
+	case 6: m_depthBlend = m_depthBlend -0.05f; break;
+	default: break;
+	}
+	m_accumulators[m_selectedIndex] = -1.0f;
 }
 
 bool TerrainManager::ApplyChunkDelta(int axis, int delta)
@@ -597,10 +683,10 @@ std::string TerrainManager::GetStatusString() const
 		sprintf_s(buf, "Seed: %d", m_seed);
 		break;
 	case 5:
-		sprintf_s(buf, "HillWeight: %.4f", m_hillWeight);
+		sprintf_s(buf, "HillWeight: %.2f", m_hillWeight);
 		break;
 	case 6:
-		sprintf_s(buf, "DepthBlend: %.4f", m_depthBlend);
+		sprintf_s(buf, "DepthBlend: %.2f", m_depthBlend);
 		break;
 	default:
 		sprintf_s(buf, "");
